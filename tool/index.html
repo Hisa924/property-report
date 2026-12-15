@@ -2830,141 +2830,206 @@ function trySetDistMode(planIdx) {
 }
 
 // ============================================================
-// 23区ワンルーム条例DB（適用条件・最低専有面積・備考を完全定義）
-// check(params) → true なら条例の適用対象
-// params: { unitCount, aboveFloors, totalFloors, isCommercial, isLowRise,
-//           small30, small33, small35, small37, small40 }
+// 23区ワンルーム条例DB
+// 2026-12-15 に23区の条例・指導要綱・地区計画を一次資料で調べ直した値。
+// 区ごとの条件・義務・出典は agents/docs/23区ワンルーム条例_2026-12.html（同名PDF）。
+//   A = 小さい部屋だけ数える区（基準以上の広さの部屋は何戸でも可）
+//   B = 総戸数で数える区（広さに関係なく上限まで）
+// 各ルールの項目:
+//   applies(p)  … 条例・要綱がかかるか。p は checkWardOrdinance が作る値:
+//                   p.unitCount   数える住戸数（長屋可能の区は長屋にする1階の住戸を除く）
+//                   p.above       地上階数（長屋可能の区は1階分を除く。以下の階数も同じ）
+//                   p.floorsAll   地階を含む階数
+//                   p.floorsRooms 住戸のある階の数（＝居室のない地階を除く階数）
+//                   p.under(t) / p.upTo(t) / p.atLeast(t)  t㎡未満 / t㎡以下 / t㎡以上 の住戸数
+//                   p.rawUnder(t) 長屋の住戸も含めた t㎡未満の住戸数（豊島の税用）
+//                   p.isCommercial 近隣商業・商業地域   p.isShogyo 商業地域
+//   minArea / minAreaFn(p) … かかった時の住戸の最低面積
+//   family(p)   … かかった時のファミリー住戸 { count: 戸数, area: ㎡ } か { share: 床面積の割合, area: ㎡ }
+//   smallT      … A の区で「小さい部屋」とみなす面積（これ以上の部屋は数えない）。smallLE=true は「以下」
+//   tax(p)      … かかる税（万円。豊島のワンルームマンション税）
+//   effortOnly  … 最低面積は条文上は努力義務（目黒・世田谷）。試算では守る前提（上限として扱う）
 // ============================================================
 const WARD_RULES = {
+  // ── A：小さい部屋だけ数える区 ──
   '千代田': {
-    type: '指導要綱', minArea: 25,
-    conditionText: '30㎡以下が10戸以上 かつ 4階以上（地階含む）',
-    check: ({ small30, totalFloors }) => small30 >= 10 && totalFloors >= 4,
-  },
-  '中央': {
-    type: '条例', minArea: 25,
-    conditionText: '10戸以上 かつ 3階以上（地階を除く）',
-    check: ({ unitCount, aboveFloors }) => unitCount >= 10 && aboveFloors >= 3,
+    type: '指導要綱', group: 'A', smallT: 30, smallLE: true, minArea: 25,
+    conditionText: '地階込み4階以上 かつ 30㎡以下が10戸以上',
+    limitText: '30㎡以下は9戸まで（地階込み3階以下なら制限なし）',
+    notes: '面積はパイプスペース・メーターボックスを含めて測る。地区計画（A型・B型）の区域は別に制限あり',
+    applies: p => p.floorsAll >= 4 && p.upTo(30) >= 10,
+    family: p => p.unitCount >= 20 ? { share: 1 / 3, area: 40 } : null,
   },
   '港': {
-    type: '条例',
-    minAreaFn: ({ isCommercial }) => isCommercial ? 20 : 25,
-    conditionText: '37㎡未満が7戸以上',
-    check: ({ small37 }) => small37 >= 7,
-    notes: '商業地域→20㎡（総戸数の1/2未満）、その他→25㎡',
-  },
-  '渋谷': {
-    type: '条例', minArea: 28,
-    conditionText: '33㎡未満が15戸以上（総戸数の1/3以上） かつ 3階以上（地階を除く）',
-    check: ({ small33, unitCount, aboveFloors }) =>
-      small33 >= 15 && small33 >= unitCount / 3 && aboveFloors >= 3,
+    type: '条例', group: 'A', smallT: 37, minArea: 25, commercialMajority25: true,
+    conditionText: '37㎡未満が7戸以上（50㎡以上が総戸数の3/4以上なら対象外・階数は無関係）',
+    limitText: '37㎡未満は6戸まで',
+    notes: '商業地域は20㎡以上・ただし過半は25㎡以上。長屋も合算。管理人室と停車スペースが必要',
+    applies: p => p.under(37) >= 7 && !(p.atLeast(50) >= p.unitCount * 3 / 4),
   },
   '新宿': {
-    type: '条例', minArea: 25,
-    conditionText: '30㎡未満が10戸以上 かつ 3階以上（地階を除く）',
-    check: ({ small30, aboveFloors }) => small30 >= 10 && aboveFloors >= 3,
+    type: '条例', group: 'A', smallT: 30, minArea: 25,
+    conditionText: '地階込み3階以上で、30㎡未満が10戸以上 または 総戸数の1/3以上（地階込み3階で総戸数9戸以下は対象外）',
+    limitText: '30㎡未満は9戸まで かつ 総戸数の1/3未満（地階込み2階以下なら制限なし）',
+    notes: '2026年10月改正：地階も階数に数え、30㎡未満が総戸数の1/3以上でもかかる',
+    applies: p => p.floorsAll >= 3 && !(p.floorsAll === 3 && p.unitCount < 10)
+      && (p.under(30) >= 10 || p.under(30) >= Math.ceil(p.unitCount / 3)),
   },
   '文京': {
-    type: '条例', minArea: 25,
-    conditionText: '40㎡未満が10戸以上 かつ 3階以上（地階を除く）',
-    check: ({ small40, aboveFloors }) => small40 >= 10 && aboveFloors >= 3,
+    type: '条例', group: 'A', smallT: 40, minArea: 25,
+    conditionText: '40㎡未満が10戸以上（階数は無関係）',
+    limitText: '40㎡未満は9戸まで',
+    notes: '15戸を超えたら（総数−15）÷2戸以上を40㎡以上',
+    applies: p => p.under(40) >= 10,
+    family: p => p.unitCount > 15 ? { count: Math.ceil((p.unitCount - 15) / 2), area: 40 } : null,
   },
   '目黒': {
-    type: '条例', minArea: 25,
-    conditionText: '40㎡未満が10戸以上 かつ 3階以上',
-    check: ({ small40, totalFloors }) => small40 >= 10 && totalFloors >= 3,
+    type: '条例', group: 'A', smallT: 40, minArea: 25, effortOnly: true,
+    conditionText: '地階込み3階以上 かつ 40㎡未満が10戸以上（40㎡未満が総戸数の1/3以下なら対象外）',
+    limitText: '40㎡未満は9戸まで（地階込み2階以下なら制限なし）',
+    notes: '25㎡は努力義務（試算では守る前提）。環境空地10%と管理体制は義務',
+    applies: p => p.floorsAll >= 3 && p.under(40) >= 10 && p.under(40) > p.unitCount / 3,
   },
   '世田谷': {
-    type: '条例', minArea: 25,
-    conditionText: '40㎡未満が12戸以上（商業系は15戸以上） かつ 3階以上',
-    check: ({ small40, totalFloors, isCommercial }) =>
-      small40 >= (isCommercial ? 15 : 12) && totalFloors >= 3,
+    type: '条例', group: 'A', smallT: 40, minArea: 25, effortOnly: true,
+    conditionText: '40㎡未満が12戸以上（近隣商業・商業は15戸以上。階数は無関係）',
+    limitText: '40㎡未満は11戸まで（近隣商業・商業は14戸まで）',
+    notes: '「3階以上」の条件は削除済み。25㎡は共同住宅では努力義務（試算では守る前提）',
+    applies: p => p.under(40) >= (p.isCommercial ? 15 : 12),
+  },
+  '渋谷': {
+    type: '条例', group: 'A', smallT: 33, minArea: 28,
+    conditionText: '3階以上（居室のある地階を含む）で、33㎡未満が15戸以上 かつ 総戸数の1/3以上',
+    limitText: '33㎡未満は14戸まで',
+    notes: '15戸以上は土地利用調整条例もかかる。ファミリー住戸50㎡以上（総戸数−15）×1/2',
+    applies: p => p.floorsRooms >= 3 && p.under(33) >= 15 && p.under(33) >= p.unitCount / 3,
+    family: p => p.unitCount > 15
+      ? { count: Math.ceil((p.unitCount - 15) * (p.isShogyo ? 1 / 3 : 1 / 2)), area: 50 } : null,
   },
   '品川': {
-    type: '指導要綱',
-    minAreaFn: ({ isLowRise }) => isLowRise ? 25 : 20,
-    conditionText: '15戸以上（総戸数の1/3以上）かつ 3階以上',
-    check: ({ unitCount, aboveFloors }) => unitCount >= 15 && aboveFloors >= 3,
-    notes: '指導要綱（遵守度弱）。一種低層→25㎡、その他→20㎡。20戸超での確認申請実績あり',
-  },
-  '大田': {
-    type: '条例', minArea: 25,
-    conditionText: '15戸以上',
-    check: ({ unitCount }) => unitCount >= 15,
-  },
-  '中野': {
-    type: '条例', minArea: 25,
-    conditionText: '12戸以上 かつ 3階以上',
-    check: ({ unitCount, aboveFloors }) => unitCount >= 12 && aboveFloors >= 3,
+    // 2026-07-31 から開発環境指導要綱に統合。ファミリー住戸は「ワンルーム15〜19戸で1戸」（20戸以上も5戸ごとに1戸と仮定）
+    type: '指導要綱', group: 'A', smallT: 30, minArea: 25,
+    conditionText: '居室のある階が3以上で、30㎡未満が15戸以上 かつ 総戸数の1/3以上',
+    limitText: '30㎡未満は14戸まで',
+    notes: '2026年7月から開発環境指導要綱に統合。ファミリー住戸50㎡以上',
+    applies: p => p.floorsRooms >= 3 && p.under(30) >= 15 && p.under(30) >= p.unitCount / 3,
+    family: p => p.under(30) >= 15 ? { count: 1 + Math.floor((p.under(30) - 15) / 5), area: 50 } : null,
   },
   '杉並': {
-    type: '指導要綱',
-    weakCompliance: true, // 遵守度弱：最適化では条例扱いしない（超過時はバッジのみ）
-    minAreaFn: ({ unitCount }) => unitCount < 10 ? 20 : 25,
-    conditionText: '20戸以上で3階以上、または40㎡未満が6戸以上で3階以上',
-    check: ({ unitCount, small40, aboveFloors }) =>
-      (unitCount >= 20 && aboveFloors >= 3) || (small40 >= 6 && aboveFloors >= 3),
-    notes: '指導要綱（遵守度弱）。10戸未満→20㎡、10戸以上→25㎡。19戸での確認申請実績あり',
+    type: '指導要綱', group: 'A', smallT: 40, weakCompliance: true,
+    minAreaFn: p => p.unitCount < 10 ? 20 : 25,
+    conditionText: '3階以上（居室のない地階を除く）で、総戸数20戸以上 または 40㎡未満が6戸以上',
+    limitText: '40㎡未満は5戸まで・総戸数19戸まで',
+    notes: '指導要綱（遵守度が低い前提で計算）',
+    applies: p => p.floorsRooms >= 3 && (p.unitCount >= 20 || p.under(40) >= 6),
   },
   '練馬': {
-    type: '条例', minArea: 25,
-    conditionText: '40㎡未満が15戸以上',
-    check: ({ small40 }) => small40 >= 15,
-  },
-  '江東': {
-    type: '条例', minArea: 25,
-    conditionText: '40㎡未満が10戸以上 かつ 3階以上（地階を除く）',
-    check: ({ small40, aboveFloors }) => small40 >= 10 && aboveFloors >= 3,
-    notes: '2024/1/1より15戸→10戸以上に変更',
-  },
-  '台東': {
-    type: '条例', minArea: 25,
-    conditionText: '10戸以上',
-    check: ({ unitCount }) => unitCount >= 10,
-  },
-  '墨田': {
-    type: '条例', minArea: 25,
-    conditionText: '15戸以上、または10戸以上で3階以上',
-    check: ({ unitCount, totalFloors }) =>
-      unitCount >= 15 || (unitCount >= 10 && totalFloors >= 3),
-  },
-  '荒川': {
-    type: '条例', minArea: 25,
-    conditionText: '15戸以上',
-    check: ({ unitCount }) => unitCount >= 15,
-  },
-  '江戸川': {
-    type: '条例', minArea: 30,
-    conditionText: '10戸以上 かつ 3階以上',
-    check: ({ unitCount, aboveFloors }) => unitCount >= 10 && aboveFloors >= 3,
-  },
-  '葛飾': {
-    type: '指導要綱', minArea: 25,
-    conditionText: '15戸以上 かつ 3階以上（居室のない地階を除く）',
-    check: ({ unitCount, aboveFloors }) => unitCount >= 15 && aboveFloors >= 3,
-  },
-  '足立': {
-    type: '条例', minArea: 25,
-    conditionText: '15戸以上 かつ 3階以上',
-    check: ({ unitCount, aboveFloors }) => unitCount >= 15 && aboveFloors >= 3,
-  },
-  '豊島': {
-    type: '条例', minArea: 25,
-    conditionText: '15戸以上 かつ 3階以上（居室のない地階を除く）',
-    check: ({ unitCount, aboveFloors }) => unitCount >= 15 && aboveFloors >= 3,
-    notes: '別途：30㎡未満が9戸以上で50万円/戸の狭小税あり',
-    extraTax: { conditionText: '30㎡未満が9戸以上', taxPerUnit: 50 },
+    type: '条例', group: 'A', smallT: 40, minArea: 25,
+    conditionText: '40㎡未満が15戸以上（階数は無関係）',
+    limitText: '40㎡未満は14戸まで',
+    notes: '店舗・事務所も40㎡未満なら数える',
+    applies: p => p.under(40) >= 15,
   },
   '板橋': {
-    type: '条例', minArea: 25,
-    conditionText: '35㎡未満が15戸以上（総戸数の1/3以上） かつ 3階以上（地階を除く）',
-    check: ({ small35, unitCount, aboveFloors }) =>
-      small35 >= 15 && small35 >= unitCount / 3 && aboveFloors >= 3,
+    type: '条例', group: 'A', smallT: 35, minArea: 25,
+    conditionText: '3階以上（住戸のある地階を含む）で、35㎡未満が15戸以上',
+    limitText: '35㎡未満は14戸まで',
+    notes: '住戸のある地階は階数に数える',
+    applies: p => p.floorsRooms >= 3 && p.under(35) >= 15,
+  },
+  // ── B：総戸数で数える区 ──
+  '中央': {
+    // 実際に効くのは地区計画（区の約8割・建築確認で審査）。40㎡以上の住戸の床面積を1/3以上、ほかは25㎡以上
+    type: '地区計画', group: 'B', minArea: 25,
+    conditionText: '共同住宅の総戸数10戸以上（階数は無関係）',
+    limitText: '総戸数9戸まで',
+    notes: '実際に効くのは地区計画（区の約8割）。10戸以上は40㎡以上の住戸を床面積の1/3以上、ほかは25㎡以上',
+    applies: p => p.unitCount >= 10,
+    family: () => ({ share: 1 / 3, area: 40 }),
+  },
+  '台東': {
+    type: '条例', group: 'B', minArea: 25,
+    conditionText: '総戸数10戸以上（階数は無関係）',
+    limitText: '総戸数9戸まで',
+    notes: '2026年10月に条例を統合。15戸以上は40㎡以上の家族向け住戸を総戸数の1/3以上',
+    applies: p => p.unitCount >= 10,
+    family: p => p.unitCount >= 15 ? { count: Math.ceil(p.unitCount / 3), area: 40 } : null,
+  },
+  '江東': {
+    type: '条例', group: 'B', minArea: 25,
+    conditionText: '地上3階以上 かつ 総戸数10戸以上',
+    limitText: '総戸数9戸まで（地上2階以下なら制限なし）',
+    notes: '長屋部分は戸数に数えない（手引き）',
+    applies: p => p.above >= 3 && p.unitCount >= 10,
+  },
+  '墨田': {
+    type: '条例', group: 'B', minArea: 25,
+    conditionText: '総戸数15戸以上、または地上3階以上で10戸以上',
+    limitText: '地上3階以上は総戸数9戸まで（地上2階以下は14戸まで）',
+    notes: '長屋も対象。25戸以上で40㎡以上を30%以上',
+    applies: p => p.unitCount >= 15 || (p.above >= 3 && p.unitCount >= 10),
+    family: p => p.unitCount >= 25 ? { count: Math.ceil(p.unitCount * 0.3), area: 40 } : null,
+  },
+  '江戸川': {
+    type: '条例', group: 'B', minArea: 25,
+    conditionText: '3階以上（地階を含む）かつ 総戸数10戸以上',
+    limitText: '総戸数9戸まで',
+    notes: '最低面積は25㎡。「3階以上」に地階を含むかは未確認（含む前提で計算）',
+    applies: p => p.floorsAll >= 3 && p.unitCount >= 10,
+  },
+  '中野': {
+    type: '条例', group: 'B', minArea: 25,
+    conditionText: '3階以上（居室のない地階を除く）かつ 総戸数12戸以上',
+    limitText: '総戸数11戸まで',
+    notes: '12戸以上でファミリー住戸（総戸数−11）×1/2・バリアフリー住戸1/5',
+    applies: p => p.floorsRooms >= 3 && p.unitCount >= 12,
+    family: p => ({ count: Math.ceil((p.unitCount - 11) / 2), area: 40 }),
+  },
+  '大田': {
+    type: '条例', group: 'B', minArea: 25,
+    conditionText: '総戸数15戸以上（階数は無関係）',
+    limitText: '総戸数14戸まで',
+    notes: '店舗・事務所は数えない',
+    applies: p => p.unitCount >= 15,
+  },
+  '豊島': {
+    type: '条例', group: 'B', minArea: 25, smallT: 30,
+    conditionText: '地上3階以上 かつ 共同住宅の総戸数15戸以上',
+    limitText: '総戸数14戸まで（ワンルームマンション税は30㎡未満8戸まで）',
+    notes: '条例は長屋の住戸を数えない。税は長屋の住戸も数える',
+    applies: p => p.above >= 3 && p.unitCount >= 15,
+    // ワンルームマンション税：30㎡未満が9戸以上なら30㎡未満の全戸に1戸50万円（長屋の住戸も数える）
+    tax: p => p.rawUnder(30) >= 9 ? p.rawUnder(30) * 50 : 0,
+    extraTax: { conditionText: '30㎡未満が9戸以上（長屋も数える）', taxPerUnit: 50 },
   },
   '北': {
-    type: '条例', minArea: 25,
-    conditionText: '15戸以上 かつ 3階以上',
-    check: ({ unitCount, aboveFloors }) => unitCount >= 15 && aboveFloors >= 3,
+    type: '条例', group: 'B', minArea: 25,
+    conditionText: '地上3階以上 かつ 総戸数15戸以上',
+    limitText: '総戸数14戸まで',
+    notes: '長屋・寄宿舎は対象外（手引き）',
+    applies: p => p.above >= 3 && p.unitCount >= 15,
+  },
+  '荒川': {
+    type: '条例', group: 'B', minArea: 25,
+    conditionText: '総戸数15戸以上（階数は無関係）',
+    limitText: '総戸数14戸まで',
+    notes: '15戸以上で総戸数の1/3以上を50㎡以上',
+    applies: p => p.unitCount >= 15,
+    family: p => ({ count: Math.ceil(p.unitCount / 3), area: 50 }),
+  },
+  '足立': {
+    type: '条例', group: 'B', minArea: 25,
+    conditionText: '3階以上（住戸のない地階を除く）かつ 総戸数15戸以上',
+    limitText: '総戸数14戸まで',
+    notes: '長屋部分が2階以上・10戸以上だと特定長屋。長屋部分は9戸以下に',
+    applies: p => p.floorsRooms >= 3 && p.unitCount >= 15,
+  },
+  '葛飾': {
+    type: '条例', group: 'B', minArea: 25,
+    conditionText: '3階以上（住宅に使わない地階を除く）かつ 総戸数15戸以上',
+    limitText: '総戸数14戸まで',
+    notes: '2022年10月から条例（長屋も定義に含む）',
+    applies: p => p.floorsRooms >= 3 && p.unitCount >= 15,
   },
 };
 
@@ -3041,74 +3106,100 @@ function getWardExitCR(address, structureKey, fallbackCR) {
   return fallbackCR;
 }
 
-// ワンルーム条例チェック（適用判定 + 違反判定）
-function checkWardOrdinance(address, { unitCount, aboveFloors, totalFloors, floorCombo, floorComboAreas, useZone }) {
-  const isCommercial = ['近隣商業地域', '商業地域'].includes(useZone);
-  const isLowRise    = ['第一種低層住居専用地域', '第二種低層住居専用地域'].includes(useZone);
-
-  // 実際に配分された面積（flexible）を使用。なければフォールバック
-  const unitAreas = floorComboAreas || floorCombo.map(k => UNIT_TYPES[k].area);
-
-  // 長屋ハイブリッド可能エリア：1階部分はワンルーム条例のカウントから除外
-  const isNagayaWard  = [...WARD_NAGAYA].some(w => address.includes(w + '区'));
-  const unitsPerFloor = floorCombo.length;
-  const effUnitCount   = isNagayaWard ? Math.max(0, unitCount   - unitsPerFloor) : unitCount;
-  const effAboveFloors = isNagayaWard ? Math.max(0, aboveFloors - 1)             : aboveFloors;
-  const effTotalFloors = isNagayaWard ? Math.max(0, totalFloors - 1)             : totalFloors;
-
-  const countUnder = (threshold) =>
-    unitAreas.filter(a => a < threshold).length * effTotalFloors;
-
-  const params = {
-    unitCount: effUnitCount, aboveFloors: effAboveFloors, totalFloors: effTotalFloors,
-    isCommercial, isLowRise,
-    small30: countUnder(30), small33: countUnder(33), small35: countUnder(35),
-    small37: countUnder(37), small40: countUnder(40),
-  };
-
-  for (const [wardName, rule] of Object.entries(WARD_RULES)) {
-    if (!address.includes(wardName + '区')) continue;
-
-    const applies = rule.check(params);
-    const minArea = rule.minAreaFn ? rule.minAreaFn(params) : rule.minArea;
-    const smallestArea = unitAreas.length > 0 ? Math.min(...unitAreas) : Infinity;
-
-    // 狭小税チェック（豊島区）
-    let extraTaxApplies = false;
-    if (rule.extraTax) {
-      extraTaxApplies = params.small30 >= 9; // 30㎡未満9戸以上
-    }
-
-    // 長屋除外が決め手だったか（除外なしでは適用されていたか）
-    let nagayaWasDecisive = false;
-    if (isNagayaWard && !applies) {
-      const rawCU = (threshold) => unitAreas.filter(a => a < threshold).length * totalFloors;
-      const rawParams = {
-        unitCount, aboveFloors, totalFloors, isCommercial, isLowRise,
-        small30: rawCU(30), small33: rawCU(33), small35: rawCU(35),
-        small37: rawCU(37), small40: rawCU(40),
-      };
-      nagayaWasDecisive = rule.check(rawParams);
-    }
-
-    return {
-      ward: wardName + '区',
-      type: rule.type,
-      weakCompliance: rule.weakCompliance || false,
-      conditionText: rule.conditionText,
-      minArea,
-      applies,
-      violation: applies && smallestArea < minArea,
-      smallestArea,
-      notes: rule.notes || null,
-      extraTax: rule.extraTax || null,
-      extraTaxApplies,
-      nagayaExcluded: isNagayaWard,
-      nagayaExcludedUnits: isNagayaWard ? unitsPerFloor : 0,
-      nagayaWasDecisive,
-    };
+// ワンルーム条例チェック（適用判定 + 違反判定）。agents/calc_engine.js と同じ中身
+/** 住所から区名（「区」なし）を返す。住所の中で一番前に出てくる区名を採る */
+function wardOfAddress(address) {
+  let best = null, bestIdx = Infinity;
+  for (const w of Object.keys(WARD_RULES)) {
+    const i = address.indexOf(w + '区');
+    if (i >= 0 && i < bestIdx) { best = w; bestIdx = i; }
   }
-  return null; // 23区外
+  return best;
+}
+
+/**
+ * ワンルーム条例の判定。
+ * opts.units があれば住戸ごとの一覧（[{ area, floor: '1F'|'2F'|…|'B1F' }]）で数える（階ごとの計算）。
+ * 無ければ「1フロアの間取り（floorCombo / floorComboAreas）× 階数」で数える（ツール・旧計算）。
+ * 長屋可能の区（WARD_NAGAYA）は1階を長屋にしてその階の住戸を戸数から外し、階数も1つ減らして判定する。
+ */
+function checkWardOrdinance(address, opts) {
+  const ward = wardOfAddress(address || '');
+  if (!ward) return null;
+  const rule = WARD_RULES[ward];
+  const { aboveFloors, totalFloors, useZone } = opts;
+  const isCommercial = ['近隣商業地域', '商業地域'].includes(useZone);
+  const isShogyo = useZone === '商業地域';
+  let units = opts.units, floorsRooms = opts.floorsRooms;
+  if (!units) {
+    const fa = opts.floorComboAreas || (opts.floorCombo || []).map(k => UNIT_TYPES[k].area);
+    units = [];
+    for (let f = 0; f < totalFloors; f++) {
+      const label = f < aboveFloors ? `${f + 1}F` : `B${f - aboveFloors + 1}F`;
+      for (const a of fa) units.push({ area: a, floor: label });
+    }
+    floorsRooms = totalFloors;
+  }
+  if (floorsRooms == null) floorsRooms = new Set(units.map(u => u.floor)).size;
+  // 長屋可能の区：1階を長屋にして、その階の住戸を戸数から外す（階数は建物の階数のまま）。
+  // 2026-12-15 までは階数からも1つ外していたが、条文は建物の階数で数えるので外さない
+  const isNagayaWard = WARD_NAGAYA.has(ward);
+  const counted = isNagayaWard ? units.filter(u => u.floor !== '1F') : units;
+  const d = 0;
+  const mk = (list, ab, all, rooms) => ({
+    unitCount: list.length,
+    above: Math.max(0, ab), floorsAll: Math.max(0, all), floorsRooms: Math.max(0, rooms),
+    isCommercial, isShogyo,
+    under:   t => list.filter(u => u.area < t).length,
+    upTo:    t => list.filter(u => u.area <= t).length,
+    atLeast: t => list.filter(u => u.area >= t).length,
+    rawUnder: t => units.filter(u => u.area < t).length,
+  });
+  const p = mk(counted, aboveFloors - d, totalFloors - d, floorsRooms - d);
+  const applies = !!rule.applies(p);
+  const minArea = rule.minAreaFn ? rule.minAreaFn(p) : (rule.minArea || 0);
+  const areas = counted.map(u => u.area);
+  const smallestArea = areas.length ? Math.min(...areas) : Infinity;
+  // かかった時に守れているか（最低面積・ファミリー住戸）
+  let areaShort = false, familyNeed = 0, familyArea = 0;
+  if (applies) {
+    if (rule.commercialMajority25 && isShogyo) {
+      // 港区の商業地域：20㎡以上、ただし総戸数の過半は25㎡以上
+      areaShort = smallestArea < 20 || p.atLeast(25) * 2 <= p.unitCount;
+    } else {
+      areaShort = smallestArea < minArea;
+    }
+    const fam = rule.family ? rule.family(p) : null;
+    if (fam) {
+      familyArea = fam.area;
+      if (fam.count) {
+        familyNeed = Math.max(0, fam.count - p.atLeast(fam.area));
+      } else if (fam.share) {
+        const tot = areas.reduce((s, a) => s + a, 0);
+        const big = areas.filter(a => a >= fam.area).reduce((s, a) => s + a, 0);
+        const lack = tot * fam.share - big;
+        familyNeed = lack > 0.01 ? Math.ceil(lack / fam.area) : 0;
+      }
+    }
+  }
+  const tax = rule.tax ? rule.tax(p) : 0;
+  let nagayaWasDecisive = false;
+  if (isNagayaWard && !applies) {
+    nagayaWasDecisive = !!rule.applies(mk(units, aboveFloors, totalFloors, floorsRooms));
+  }
+  return {
+    ward: ward + '区', type: rule.type, group: rule.group || null,
+    weakCompliance: rule.weakCompliance || false, effortOnly: rule.effortOnly || false,
+    conditionText: rule.conditionText, limitText: rule.limitText || '',
+    minArea, applies, violation: applies && (areaShort || familyNeed > 0),
+    areaShort, familyNeed, familyArea, smallestArea, notes: rule.notes || null,
+    smallCount: rule.smallT ? (rule.smallLE ? p.upTo(rule.smallT) : p.under(rule.smallT)) : null,
+    countedUnits: p.unitCount,
+    tax, extraTax: rule.extraTax || null, extraTaxApplies: tax > 0,
+    nagayaExcluded: isNagayaWard,
+    nagayaExcludedUnits: units.length - counted.length,
+    nagayaWasDecisive,
+  };
 }
 
 // ============================================================
@@ -6620,7 +6711,7 @@ function renderWardOrdinanceBanner(results) {
     return `<div class="ward-ordinance-banner"><div class="wo-not-23ku">※ 東京23区以外：ワンルーム条例の自動チェック対象外です</div></div>`;
   }
 
-  const typeCls  = ord.type === '条例' ? 'jorei' : 'shidou';
+  const typeCls  = ord.type === '指導要綱' ? 'shidou' : 'jorei';
   const typeLabel = ord.type;
 
   // 各プランの適用状況
@@ -6649,7 +6740,7 @@ function renderWardOrdinanceBanner(results) {
   // 狭小税（豊島区）
   const extraTaxNote = ord.extraTax ? `
     <div style="margin-top:6px;padding:5px 8px;background:#FFF8C5;border-radius:5px;font-size:10px;color:#856404;">
-      ⚠ 狭小税：${ord.extraTax.conditionText}の場合、${ord.extraTax.taxPerUnit}万円/戸が課税されます
+      ⚠ ワンルームマンション税：${ord.extraTax.conditionText}の場合、30㎡未満の全戸に${ord.extraTax.taxPerUnit}万円/戸が課税されます${ord.tax ? `（このプランでは${ord.tax}万円）` : ''}
     </div>` : '';
 
   // 長屋ハイブリッド可能バッジ
@@ -6669,8 +6760,12 @@ function renderWardOrdinanceBanner(results) {
         <div class="wo-item-label">適用条件</div>
         <div class="wo-item-value">${ord.conditionText}</div>
       </div>
+      ${ord.limitText ? `<div class="wo-item">
+        <div class="wo-item-label">ここまでなら制限なし</div>
+        <div class="wo-item-value">${ord.limitText}</div>
+      </div>` : ''}
       <div class="wo-item">
-        <div class="wo-item-label">最低専有面積</div>
+        <div class="wo-item-label">かかった時の最低専有面積</div>
         <div class="wo-item-value area">${ord.minArea}㎡</div>
       </div>
       <div class="wo-item" style="flex:1;min-width:200px">
